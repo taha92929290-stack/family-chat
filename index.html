@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>پیام‌رسان خانواده</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:Tahoma,system-ui,sans-serif;font-size:18px;background:#e5ddd5;color:#111}
+.s{display:none;height:100%;flex-direction:column}
+.s.on{display:flex}
+header{background:#0f766e;color:#fff;padding:14px 16px;padding-top:calc(14px + env(safe-area-inset-top,0px));display:flex;align-items:center;gap:10px;font-weight:bold}
+header span{flex:1}
+header button{background:none;border:0;color:#fff;font-size:18px}
+.box{padding:16px;display:flex;flex-direction:column;gap:12px;overflow:auto}
+input{font:inherit;padding:12px;border:1px solid #bbb;border-radius:10px;width:100%;background:#fff}
+.btn{font:inherit;background:#0f766e;color:#fff;border:0;border-radius:10px;padding:12px;font-weight:bold}
+.btn.l{background:#fff;color:#0f766e;border:1px solid #0f766e}
+.g{background:#fff;border-radius:10px;padding:14px;border:0;font:inherit;text-align:right;width:100%}
+#msgs{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:6px}
+.m{max-width:82%;padding:8px 10px;border-radius:12px;background:#fff;align-self:flex-start;word-break:break-word}
+.m.me{background:#d9fdd3;align-self:flex-end}
+.m b{display:block;font-size:13px;color:#0f766e}
+.m i{display:block;font-size:11px;color:#777;font-style:normal;text-align:left}
+.m audio{max-width:100%;height:40px}
+#bar{display:flex;gap:8px;padding:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));background:#f0f0f0}
+#bar input{flex:1;border-radius:22px}
+.r{border:0;border-radius:50%;width:48px;height:48px;font-size:22px;background:#0f766e;color:#fff}
+.r.rec{background:#dc2626;animation:p 1s infinite}
+@keyframes p{50%{opacity:.5}}
+#err{color:#b91c1c;font-size:15px}
+</style>
+</head>
+<body>
+
+<div class="s" id="s-name"><header><span>پیام‌رسان خانواده</span></header>
+<div class="box"><p>اسمتان چیست؟ بقیه با این اسم شما را می‌بینند.</p>
+<input id="name" placeholder="اسم شما" maxlength="20">
+<button class="btn" onclick="saveName()">ادامه</button><div id="err"></div></div></div>
+
+<div class="s" id="s-groups"><header><span>گروه‌های من</span></header>
+<div class="box"><div id="glist" style="display:flex;flex-direction:column;gap:8px"></div>
+<input id="gname" placeholder="اسم گروه جدید" maxlength="30">
+<button class="btn" onclick="createGroup()">ساخت گروه</button>
+<input id="gcode" placeholder="کد گروه (از یک نفر بگیرید)" dir="ltr" style="text-align:center">
+<button class="btn l" onclick="joinGroup()">ورود با کد</button></div></div>
+
+<div class="s" id="s-chat"><header><button onclick="back()">→</button><span id="ct"></span><button onclick="shareG()">دعوت</button></header>
+<div id="msgs"></div>
+<div id="bar"><button class="r" id="mic" onclick="toggleRec()" title="ضبط ویس">🎤</button>
+<input id="txt" placeholder="پیام..." onkeydown="if(event.key==='Enter')sendText()">
+<button class="r" onclick="sendText()">➤</button></div></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// === اینجا را با اطلاعات Firebase خودتان عوض کنید ===
+const firebaseConfig = {
+  apiKey: "AIzaSyB9iSjOodXjhLELLfFBwvCi2Cf1BrcrH2I",
+  authDomain: "sisters-a190a.firebaseapp.com",
+  projectId: "sisters-a190a",
+  appId: "1:398065820824:web:c822ec9334ccc1cbd31ced"
+};
+// =====================================================
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth(), db = firebase.firestore();
+const $ = id => document.getElementById(id);
+const LS = {
+  get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v } catch (e) { return d } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) {} }
+};
+let myName = LS.get('name', ''), groups = LS.get('groups', []), cur = null, unsub = null, uid = null;
+
+function show(id) { document.querySelectorAll('.s').forEach(e => e.classList.toggle('on', e.id === id)) }
+
+auth.signInAnonymously().then(u => {
+  uid = u.user.uid;
+  myName ? showGroups() : show('s-name');
+}).catch(e => { show('s-name'); $('err').textContent = 'اتصال برقرار نشد. تنظیمات Firebase را بررسی کنید.' });
+
+function saveName() {
+  const n = $('name').value.trim();
+  if (!n) return;
+  myName = n; LS.set('name', n); showGroups();
+}
+function showGroups() {
+  show('s-groups');
+  const l = $('glist'); l.innerHTML = '';
+  groups.forEach(g => {
+    const b = document.createElement('button');
+    b.className = 'g'; b.textContent = '👨‍👩‍👧 ' + g.name;
+    b.onclick = () => openChat(g);
+    l.appendChild(b);
+  });
+}
+function newCode() {
+  const a = 'abcdefghjkmnpqrstuvwxyz23456789', r = crypto.getRandomValues(new Uint8Array(10));
+  return Array.from(r, x => a[x % a.length]).join('');
+}
+function addGroup(g) {
+  if (!groups.find(x => x.code === g.code)) { groups.push(g); LS.set('groups', groups) }
+}
+async function createGroup() {
+  const name = $('gname').value.trim();
+  if (!name) return;
+  const code = newCode();
+  try {
+    await db.collection('groups').doc(code).set({ name, t: firebase.firestore.FieldValue.serverTimestamp() });
+    addGroup({ code, name }); $('gname').value = ''; openChat({ code, name });
+  } catch (e) { alert('گروه ساخته نشد. اینترنت را بررسی کنید.') }
+}
+async function joinGroup() {
+  const code = $('gcode').value.trim().toLowerCase();
+  if (!code) return;
+  try {
+    const d = await db.collection('groups').doc(code).get();
+    if (!d.exists) { alert('این کد پیدا نشد.'); return }
+    const g = { code, name: d.data().name };
+    addGroup(g); $('gcode').value = ''; openChat(g);
+  } catch (e) { alert('ورود ممکن نشد.') }
+}
+
+function openChat(g) {
+  cur = g; $('ct').textContent = g.name; $('msgs').innerHTML = ''; show('s-chat');
+  const seen = new Set();
+  unsub = db.collection('groups/' + g.code + '/messages').orderBy('t').limitToLast(100).onSnapshot(snap => {
+    snap.docChanges().forEach(c => {
+      if (c.type !== 'added' || seen.has(c.doc.id)) return;
+      seen.add(c.doc.id); addMsg(c.doc.data());
+    });
+    const m = $('msgs'); m.scrollTop = m.scrollHeight;
+  });
+}
+function back() { if (unsub) unsub(); unsub = null; cur = null; showGroups() }
+
+function addMsg(d) {
+  const el = document.createElement('div');
+  el.className = 'm' + (d.uid === uid ? ' me' : '');
+  const n = document.createElement('b'); n.textContent = d.name || ''; el.appendChild(n);
+  if (d.audio) {
+    const a = document.createElement('audio'); a.controls = true; a.preload = 'none'; a.src = d.audio; el.appendChild(a);
+  } else {
+    const p = document.createElement('div'); p.textContent = d.text || ''; el.appendChild(p);
+  }
+  const t = document.createElement('i');
+  t.textContent = d.t ? d.t.toDate().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) : '...';
+  el.appendChild(t);
+  $('msgs').appendChild(el);
+}
+function post(extra) {
+  return db.collection('groups/' + cur.code + '/messages').add(
+    Object.assign({ uid, name: myName, t: firebase.firestore.FieldValue.serverTimestamp() }, extra)
+  ).catch(() => alert('پیام نرفت. اینترنت را بررسی کنید.'));
+}
+function sendText() {
+  const v = $('txt').value.trim();
+  if (!v || !cur) return;
+  $('txt').value = ''; post({ text: v });
+}
+
+let rec, chunks, timer;
+async function toggleRec() {
+  if (rec && rec.state === 'recording') { rec.stop(); return }
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t));
+    chunks = [];
+    rec = new MediaRecorder(st, Object.assign({ audioBitsPerSecond: 24000 }, type ? { mimeType: type } : {}));
+    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    rec.onstop = () => {
+      st.getTracks().forEach(t => t.stop()); clearTimeout(timer);
+      $('mic').classList.remove('rec'); $('mic').textContent = '🎤';
+      sendAudio(new Blob(chunks, { type: rec.mimeType }));
+    };
+    rec.start(); $('mic').classList.add('rec'); $('mic').textContent = '⏹';
+    timer = setTimeout(() => rec.stop(), 60000);
+  } catch (e) { alert('اجازه میکروفون داده نشد.') }
+}
+function sendAudio(blob) {
+  const r = new FileReader();
+  r.onload = () => {
+    if (r.result.length > 900000) { alert('ویس خیلی بلند است. کوتاه‌تر بفرستید.'); return }
+    post({ audio: r.result });
+  };
+  r.readAsDataURL(blob);
+}
+async function shareG() {
+  const t = 'به گروه «' + cur.name + '» بیا. کد گروه: ' + cur.code + '\n' + location.href.split('#')[0];
+  try { if (navigator.share) await navigator.share({ text: t }); else { await navigator.clipboard.writeText(t); alert('کپی شد. برای خاله‌ها بفرستید.') } } catch (e) {}
+}
+</script>
+</body>
+</html>
