@@ -27,6 +27,9 @@ input{font:inherit;padding:12px;border:1px solid #bbb;border-radius:10px;width:1
 .m b{display:block;font-size:13px;color:#0f766e}
 .m i{display:block;font-size:11px;color:#777;font-style:normal;text-align:left}
 .m audio{max-width:100%;height:40px}
+.m img{max-width:100%;border-radius:8px;display:block}
+#big{display:none;position:fixed;inset:0;background:#000;z-index:9;align-items:center;justify-content:center}
+#big img{max-width:100%;max-height:100%}
 #bar{display:flex;gap:8px;padding:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));background:#f0f0f0}
 #bar input{flex:1;border-radius:22px}
 .r{border:0;border-radius:50%;width:48px;height:48px;font-size:22px;background:#0f766e;color:#fff}
@@ -51,10 +54,11 @@ input{font:inherit;padding:12px;border:1px solid #bbb;border-radius:10px;width:1
 
 <div class="s" id="s-chat"><header><button onclick="back()">→</button><span id="ct"></span><button onclick="shareG()">دعوت</button></header>
 <div id="msgs"></div>
-<div id="bar"><button class="r" id="mic" onclick="toggleRec()" title="ضبط ویس">🎤</button>
+<div id="bar"><button class="r" onclick="document.getElementById('pic').click()" title="عکس">📷</button><input type="file" id="pic" accept="image/*" hidden onchange="sendPic(this)"><button class="r" id="mic" onclick="toggleRec()" title="ضبط ویس">🎤</button>
 <input id="txt" placeholder="پیام..." onkeydown="if(event.key==='Enter')sendText()">
 <button class="r" onclick="sendText()">➤</button></div></div>
 
+<div id="big" onclick="this.style.display='none'"><img id="bigimg"></div>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -69,6 +73,8 @@ const firebaseConfig = {
 // =====================================================
 firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth(), db = firebase.firestore();
+try { db.settings({ experimentalForceLongPolling: true, merge: true }); } catch (e) {}
+try { db.enablePersistence({ synchronizeTabs: true }).catch(() => {}); } catch (e) {}
 const $ = id => document.getElementById(id);
 const LS = {
   get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v } catch (e) { return d } },
@@ -112,7 +118,7 @@ async function createGroup() {
   try {
     await db.collection('groups').doc(code).set({ name, t: firebase.firestore.FieldValue.serverTimestamp() });
     addGroup({ code, name }); $('gname').value = ''; openChat({ code, name });
-  } catch (e) { alert('گروه ساخته نشد. اینترنت را بررسی کنید.') }
+  } catch (e) { alert('گروه ساخته نشد: ' + (e.code || e.message)) }
 }
 async function joinGroup() {
   const code = $('gcode').value.trim().toLowerCase();
@@ -122,19 +128,20 @@ async function joinGroup() {
     if (!d.exists) { alert('این کد پیدا نشد.'); return }
     const g = { code, name: d.data().name };
     addGroup(g); $('gcode').value = ''; openChat(g);
-  } catch (e) { alert('ورود ممکن نشد.') }
+  } catch (e) { alert('ورود ممکن نشد: ' + (e.code || e.message)) }
 }
 
 function openChat(g) {
   cur = g; $('ct').textContent = g.name; $('msgs').innerHTML = ''; show('s-chat');
-  const seen = new Set();
-  unsub = db.collection('groups/' + g.code + '/messages').orderBy('t').limitToLast(100).onSnapshot(snap => {
-    snap.docChanges().forEach(c => {
-      if (c.type !== 'added' || seen.has(c.doc.id)) return;
-      seen.add(c.doc.id); addMsg(c.doc.data());
+  const els = {};
+  unsub = db.collection('groups/' + g.code + '/messages').orderBy('t').limitToLast(50).onSnapshot({ includeMetadataChanges: true }, snap => {
+    snap.docChanges({ includeMetadataChanges: true }).forEach(c => {
+      const id = c.doc.id;
+      if (!els[id]) els[id] = addMsg(c.doc.data({ serverTimestamps: 'estimate' }));
+      setTick(els[id], c.doc.metadata.hasPendingWrites);
     });
     const m = $('msgs'); m.scrollTop = m.scrollHeight;
-  });
+  }, err => { alert('خواندن پیام‌ها ممکن نشد: ' + err.code) });
 }
 function back() { if (unsub) unsub(); unsub = null; cur = null; showGroups() }
 
@@ -144,18 +151,26 @@ function addMsg(d) {
   const n = document.createElement('b'); n.textContent = d.name || ''; el.appendChild(n);
   if (d.audio) {
     const a = document.createElement('audio'); a.controls = true; a.preload = 'none'; a.src = d.audio; el.appendChild(a);
+  } else if (d.img) {
+    const im = document.createElement('img'); im.src = d.img;
+    im.onclick = () => { $('bigimg').src = d.img; $('big').style.display = 'flex' };
+    el.appendChild(im);
   } else {
     const p = document.createElement('div'); p.textContent = d.text || ''; el.appendChild(p);
   }
   const t = document.createElement('i');
-  t.textContent = d.t ? d.t.toDate().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) : '...';
-  el.appendChild(t);
+  el._tm = d.t ? d.t.toDate().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }) : '';
+  el._i = t; el.appendChild(t);
   $('msgs').appendChild(el);
+  return el;
+}
+function setTick(el, pend) {
+  el._i.textContent = el._tm + (el.classList.contains('me') ? (pend ? ' ⏳' : ' ✓') : '');
 }
 function post(extra) {
   return db.collection('groups/' + cur.code + '/messages').add(
     Object.assign({ uid, name: myName, t: firebase.firestore.FieldValue.serverTimestamp() }, extra)
-  ).catch(() => alert('پیام نرفت. اینترنت را بررسی کنید.'));
+  ).catch(e => alert('پیام نرفت: ' + e.code));
 }
 function sendText() {
   const v = $('txt').value.trim();
@@ -188,6 +203,24 @@ function sendAudio(blob) {
     post({ audio: r.result });
   };
   r.readAsDataURL(blob);
+}
+function sendPic(inp) {
+  const f = inp.files[0]; inp.value = '';
+  if (!f || !cur) return;
+  const img = new Image(), url = URL.createObjectURL(f);
+  img.onload = () => {
+    let w = img.width, h = img.height; const max = 900;
+    if (Math.max(w, h) > max) { const k = max / Math.max(w, h); w = Math.round(w * k); h = Math.round(h * k) }
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    let q = 0.7, data = c.toDataURL('image/jpeg', q);
+    while (data.length > 700000 && q > 0.2) { q -= 0.1; data = c.toDataURL('image/jpeg', q) }
+    URL.revokeObjectURL(url);
+    if (data.length > 900000) { alert('عکس خیلی بزرگ است.'); return }
+    post({ img: data });
+  };
+  img.onerror = () => alert('عکس باز نشد.');
+  img.src = url;
 }
 async function shareG() {
   const t = 'به گروه «' + cur.name + '» بیا. کد گروه: ' + cur.code + '\n' + location.href.split('#')[0];
